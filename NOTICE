@@ -1,0 +1,11 @@
+usbc-replug
+Copyright 2026 jason5545
+
+This product includes the AppleHPMLib interface definitions and calling
+convention from macvdmtool (https://github.com/AsahiLinux/macvdmtool),
+licensed under the Apache License 2.0:
+
+  Copyright (C) 2019 osy86. All rights reserved.
+  Copyright (C) 2021 The Asahi Linux Contributors
+
+macvdmtool is based on ThunderboltPatcher (https://github.com/osy/ThunderboltPatcher).

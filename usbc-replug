@@ -1,0 +1,19 @@
+#!/bin/sh
+# usbc-replug <port>: software unplug/replug of one USB-C port (LOCK, then DISC for 2 s).
+# Example: usbc-replug Port-USB-C@2      (list ports with: sudo hpmctl list)
+# Runs without a password prompt when install.sh set up the sudoers rule.
+set -u
+if [ $# -lt 1 ]; then
+  echo "usage: usbc-replug <port> [seconds]   e.g. usbc-replug Port-USB-C@2" >&2
+  exit 64
+fi
+PORT=$1
+SEC=${2:-2}
+H=${HPMCTL:-/usr/local/libexec/hpmctl}
+SUDO="sudo -n"
+[ "$(id -u)" = 0 ] && SUDO=
+$SUDO "$H" cmd "$PORT" LOCK || { echo "usbc-replug: LOCK failed" >&2; exit 1; }
+$SUDO "$H" disc "$PORT" "$SEC"
+rc=$?
+$SUDO "$H" list | grep -A3 "$PORT\b"
+exit $rc

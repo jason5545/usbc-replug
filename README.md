@@ -1,0 +1,149 @@
+# usbc-replug
+
+Unplug and replug a USB-C port of an Apple Silicon Mac in software, without touching
+the cable.
+
+`usbc-replug Port-USB-C@2` makes the port's Type-C controller drop the connection for
+two seconds and then attach again. The device on the other end sees a real unplug:
+VBUS goes to 0 V, the Type-C partner disappears, and USB enumerates again when the
+port comes back.
+
+I wrote it for a phone that is plugged into a Mac and often isn't detected after the
+phone reboots. Until now the only fix was to pull the cable out and put it back in.
+
+## How it works
+
+Every USB-C port of an Apple Silicon Mac has its own Type-C/USB-PD controller, a TI
+TPS6598x-family part with Apple firmware (`sn201202x` on M5 Macs, CD3217 "Ace2" on
+M1). macOS ships a user-space plugin, `AppleHPM.kext/Contents/PlugIns/AppleHPMLib.plugin`,
+that can read the controller's registers and send it 4CC host-interface commands.
+[macvdmtool](https://github.com/AsahiLinux/macvdmtool) uses the same plugin to send
+Apple VDMs.
+
+`usbc-replug` sends two commands to the chosen port:
+
+1. `LOCK` with the unlock key: the first four characters of the Mac's board name
+   (for example `J716` for `J716cAP`). Without this step the firmware answers `!CMD`
+   to `DISC`.
+2. `DISC` with a 1-byte duration in seconds. The controller enters the `DISC` mode,
+   drops the connection, and returns to `APP` mode after the timeout. Then it attaches
+   again.
+
+The reverse-engineering notes are in [docs/how-it-works.md](docs/how-it-works.md):
+why root is enough, where the commands are checked, and the register layout used
+here.
+
+## Requirements
+
+- An Apple Silicon Mac. Tested on a MacBook Pro with M5 Max (`Mac17,6`, board `J716c`),
+  macOS 27.2.1 (26B131), AppleHPM 3.4.4. Other Apple Silicon Macs probably work, since
+  macvdmtool's `LOCK` key scheme has worked from M1 on; they have not been tested.
+- Root. `AppleHPMUserClient` accepts a root client or one with Apple's
+  `com.apple.USBCEntitlement` entitlement. SIP stays on, and nothing needs to be
+  signed.
+- Xcode Command Line Tools, to build.
+
+## Install
+
+```sh
+git clone https://github.com/jason5545/usbc-replug
+cd usbc-replug
+./install.sh            # asks for your password once
+```
+
+`install.sh` builds `hpmctl`. It installs `/usr/local/libexec/hpmctl` and
+`/usr/local/bin/usbc-replug`, both owned by root. It also adds
+`/etc/sudoers.d/hpmctl`, which contains one line:
+
+```
+<you> ALL=(root) NOPASSWD: /usr/local/libexec/hpmctl
+```
+
+With this rule, later replugs never ask for a password, and nothing else is exempted.
+Because the binary is owned by root, the rule cannot be abused by replacing the file.
+Use `./install.sh --no-sudoers` to skip the rule; then run the commands with `sudo`.
+
+## Use
+
+Find the port name. `list` only reads registers:
+
+```console
+$ sudo /usr/local/libexec/hpmctl list
+RID 0: Port-USB-C@1 (USB-C, ConnectionActive=No)
+  0x03 mode     = "APP "
+  0x1a status   = 0x10000000  [00 00 00 10]  plug=0 conn_state=0
+  0x3f pwr_stat = [00 00 00 00 00 00]  conn=0 source_sink=0 typec_current=0
+RID 1: Port-USB-C@2 (USB-C, ConnectionActive=Yes)
+  0x03 mode     = "APP "
+  0x1a status   = 0x100280ff  [ff 80 02 10]  plug=1 conn_state=7
+  0x3f pwr_stat = [0d 0f 00 00 00 00]  conn=1 source_sink=0 typec_current=3
+RID 5: Port-MagSafe 3@1 (MagSafe 3, ConnectionActive=Yes, Mac is drawing power here)
+  ...
+```
+
+Replug it:
+
+```console
+$ usbc-replug Port-USB-C@2
+LOCK key = 'J716'
+4CC LOCK data=[36 31 37 4a] -> IOReturn=0x0 result=0 cmd1="...." [00 00 00 00]
+4CC DISC data=[02] -> IOReturn=0x0 result=0 cmd1="...." [00 00 00 00]
+  status before=0x100240ff plug=1
+  t+0.25s mode="DISC" status=0x58000002 plug=0 pwr_stat[0]=0x00
+  ...
+  t+2.00s mode="APP " status=0x10000000 plug=0 pwr_stat[0]=0x00
+  t+2.50s mode="APP " status=0x108240ff plug=1 pwr_stat[0]=0x0d
+  saw plug=0 (disconnected)
+```
+
+An optional second argument sets the duration in seconds (1 to 10).
+
+`hpmctl` also has `disc <port> [seconds]` and `cmd <port> <4CC> [hexdata]`.
+`cmd` only accepts `DISC HRST CRST Gaid GAID LOCK`.
+
+## Safety
+
+- Only ports whose type is `USB-C` are accepted, so MagSafe is refused.
+- A port the Mac is drawing power from is refused. The check looks for a
+  `WinningPowerSourceOption` under the port. Don't replug the port your charger is on.
+- `DISC` with 0 seconds is refused, because TI defines 0 as "never reconnect".
+- No command writes controller firmware, flash or configuration.
+- The unlock only lasts until the controller resets. Whether it also ends at the
+  Mac's next reboot has not been checked.
+
+This talks to undocumented interfaces. Apple can change them in any macOS update.
+
+## What has been verified
+
+On 2026-11-30, with an Android phone connected to `Port-USB-C@2` over USB 2.0 and
+USB-PD, `LOCK` + `DISC 2` was tried three times. Each time the Mac's
+`ConnectionCount` for the port went up by one (22 → 23 → 24 → 25), and the phone's
+USB connection came back by itself. The first run was also logged on the phone, every
+0.3 s. The phone saw the partner disappear and VBUS fall to 0 V. About 2.7 s later
+the partner came back at 5.2 V, and USB was `configured` again 0.4 s after that.
+The logs are in [docs/test-2026-11-30.md](docs/test-2026-11-30.md).
+
+Not verified yet: the case that motivated this tool. That is a phone that reboots while
+plugged in and is not detected afterwards, so the Mac shows `ConnectionActive = No`
+for the port. Whether `DISC` recovers that state still has to be tested. If it
+doesn't, the next step is `hpmctl cmd <port> Gaid`, which resets that port's
+controller. AppleHPM itself resets a controller with `GAID` when it is stuck in
+`ADFU` mode.
+
+## Prior art
+
+- [AsahiLinux/macvdmtool](https://github.com/AsahiLinux/macvdmtool) and
+  [osy/ThunderboltPatcher](https://github.com/osy/ThunderboltPatcher): the
+  `AppleHPMLib` interface, the `LOCK` key and the 4CC calling convention.
+- [vikiboy/imac-5k-display-appliance](https://github.com/vikiboy/imac-5k-display-appliance)
+  (`tools/imac-tblink/hpmctl.c`): it resets an Intel iMac's PD controller with `Gaid`
+  when Thunderbolt doesn't come up, which it calls "an electronic replug".
+- [byrvr/charge-guard](https://github.com/byrvr/charge-guard): it unlocks with `LOCK`
+  on Apple Silicon to renegotiate charging (`ANeg`, `GSrC`).
+- TI E2E thread [TPS65982: 4cc "DISC" command](https://e2e.ti.com/support/interface-group/interface/f/interface-forum/647451/tps65982-4cc-disc-command):
+  the meaning of `DISC` and its duration byte.
+
+## License
+
+Apache-2.0. `src/hpmctl.cpp` uses the `AppleHPMLib` definitions from macvdmtool; see
+[NOTICE](NOTICE).
