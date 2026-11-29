@@ -4,7 +4,8 @@ Unplug and replug a USB-C port of an Apple Silicon Mac in software, without touc
 the cable.
 
 `usbc-replug Port-USB-C@2` makes the port's Type-C controller drop the connection for
-two seconds and then attach again. The device on the other end sees a real unplug:
+two seconds and then attach again. It also recovers a port that failed to detect a
+device at all. The device on the other end sees a real unplug:
 VBUS goes to 0 V, the Type-C partner disappears, and USB enumerates again when the
 port comes back.
 
@@ -123,12 +124,17 @@ USB connection came back by itself. The first run was also logged on the phone, 
 the partner came back at 5.2 V, and USB was `configured` again 0.4 s after that.
 The logs are in [docs/test-2026-11-30.md](docs/test-2026-11-30.md).
 
-Not verified yet: the case that motivated this tool. That is a phone that reboots while
-plugged in and is not detected afterwards, so the Mac shows `ConnectionActive = No`
-for the port. Whether `DISC` recovers that state still has to be tested. If it
-doesn't, the next step is `hpmctl cmd <port> Gaid`, which resets that port's
-controller. AppleHPM itself resets a controller with `GAID` when it is stuck in
-`ADFU` mode.
+The case that motivated this tool was tested the same morning. The phone was rebooted
+while plugged in, and afterwards the Mac didn't detect it. In that state the port's
+controller looked exactly like an empty port: `STATUS 0x10000000` (plug=0),
+`POWER_STATUS` all zero, and `ConnectionActive = No`. The phone could see the Mac's
+CC pull-up but got no VBUS. Resetting things on the phone side had never helped.
+
+`usbc-replug Port-USB-C@2` fixed it. The controller found the phone 0.25 s after
+`DISC` ended and was supplying power with a PD contract 0.5 s later. adb was back
+about 3 s after the command. So the controller itself missed the attach, and making
+it run Type-C detection again is enough. `Gaid` wasn't needed. The log is in
+[docs/test-2026-11-30.md](docs/test-2026-11-30.md).
 
 ## Prior art
 
