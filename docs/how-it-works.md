@@ -122,6 +122,68 @@ t+2.50s mode="APP " status=0x108240ff plug=1
 t+2.75s mode="APP " status=0x100280ff plug=1 pwr_stat[0]=0x0d
 ```
 
+## Why the port gets stuck
+
+This is the case observed on 2026-11-30. The device was a OnePlus 13 (OxygenOS 16)
+on `Port-USB-C@2`, rebooted while plugged in. The Mac's kernel log can still be read
+afterwards with `log show`. The phone's `dmesg` was read right after the port was
+recovered. Twice (07:55 and 08:20) the sequence on the Mac was the same:
+
+1. The phone shuts down and its USB device goes away.
+2. 3 to 4 s later, CC detaches. 0.7 s later CC attaches again and USB2 appears briefly:
+   this is the bootloader.
+3. About 6 s later, the cable is discovered on SOP'.
+4. About 12 s after that, AppleHPM logs `AppleHPMLDCM::setVbusPresent - called setting 0`.
+   5 ms later it logs `setCurrentModeFlags ... No plug detected, all flags cleared`, and
+   `ConnectionActive` becomes NO. Nothing more is logged for the port until it is
+   replugged.
+
+The phone's side of step 4, in kernel time (kernel 0 was about 08:20:31.5; that
+estimate is good to about 1 s):
+
+```
+6.213  oplus_otg_ap_enable, rc=0
+6.214  cid_status = 1, online = 1
+6.214  Oplus_otg_ap_enable,flag bcdev->cid_status != 0
+6.214  oplus_ccdetect_enable: reg0x2b44[0x0], bit[2:0]=0(DRP)
+6.268  oplus_chg_8350_input_suspend: set suspend / disable wired input
+6.786  BC_PLUGIN_IRQ, vbus_rising=0
+6.833  typec_state=0
+7.037  typec_state=2
+```
+
+OnePlus's charger driver is open source. In `oplus_hal_adsp.c`, `oplus_otg_ap_enable`
+checks the CC-detect status. If something is attached (`cid_status != 0`), it calls
+`oplus_ccdetect_enable`, which writes the port's Type-C mode to DRP through the ADSP.
+`0x2b44` is the PMIC's Type-C mode register: Qualcomm's smb5 driver defines
+`TYPE_C_MODE_CFG_REG` as offset 0x44 of the Type-C block, and bits 0–2 are disable,
+sink-only and source-only. So this only happens when the phone boots with a cable
+attached.
+
+The phone detaches at 6.8 s and attaches again as a sink 0.2 s later. After that it
+reports the partner present, the power role sink, 3.0 A advertised, and VBUS 0. In
+other words, it is waiting for the source.
+
+The USB Type-C state machine allows for this. In Linux's reference implementation
+(`drivers/usb/typec/tcpm/tcpm.c`), a source in `SRC_ATTACH_WAIT` attaches only when
+VBUS is at vSafe0V. If VBUS reaches vSafe0V later, `_tcpm_pd_vbus_vsafe0v`
+re-evaluates the port and moves to `SRC_ATTACHED` after `tCCDebounce` (100–200 ms).
+`tSafe0V` is 650 ms. So a sink that re-attaches during the discharge should only
+delay the attach. Apple's controller doesn't recover. `DISC`, which changes nothing
+on the phone and only restarts detection on the Mac, fixes it at once, which puts the
+fault on the Mac's side.
+
+Two other devices for comparison:
+
+- The same phone, rebooted on a Samsung USB-C hub, was detected again, but USB-PD was
+  not renegotiated and charging stayed slow. So the phone's boot-time switch to DRP
+  can upset other hosts too, just at a higher layer.
+- A Xiaomi phone also gets stuck after rebooting while plugged in, but in a different
+  way. Its firmware (the `mca_*` charger modules in `vendor_dlkm`) can set the Type-C
+  mode, but nothing calls that at boot; CC changes come from user space through
+  `/sys/class/xm_power/typec/cc_toggle`. The trigger there is probably different. It
+  hasn't been investigated.
+
 ## Extracting the kernelcache
 
 The kernelcache is at

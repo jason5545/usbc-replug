@@ -159,6 +159,30 @@ about 3 s after the command. So the controller itself missed the attach, and mak
 it run Type-C detection again is enough. `Gaid` wasn't needed. The log is in
 [docs/test-2026-11-30.md](docs/test-2026-11-30.md).
 
+Then `usbc-replug-watch` handled the same failure on its own, with nobody touching
+anything. The phone was rebooted into recovery: the port dropped at 08:35:51, and the
+watcher replugged once at 08:36:13, 22 s after the drop. The phone was back at
+08:36:16. When the phone was rebooted back into Android, the same thing happened:
+the drop was at 08:58:27, the replug at 08:58:49, and the phone was back by 08:59:07.
+
+## Why the port gets stuck
+
+For one phone the trigger is now known, and the Mac's side looks like a firmware bug.
+The details and sources are in
+[docs/how-it-works.md](docs/how-it-works.md#why-the-port-gets-stuck).
+
+The phone is a OnePlus 13. While it boots with the cable attached, its charger driver
+switches the port to dual-role (DRP). The port detaches, and the phone attaches again
+as a sink 0.2 s later. It sees the Mac's 3.0 A advertisement and waits for VBUS. The
+Mac's controller logs the detach (`setVbusPresent 0`, then `No plug detected`) and
+never sees the re-attach.
+
+The Type-C state machine shouldn't get stuck like that. In Linux's reference
+implementation, a source that sees the sink come back while VBUS is still discharging
+waits until VBUS reaches vSafe0V, then attaches. So a fast re-attach should only
+delay the connection. Apple's controller instead stays at "nothing plugged in" until
+something restarts its detection: a physical replug, or `DISC`.
+
 ## Prior art
 
 - [AsahiLinux/macvdmtool](https://github.com/AsahiLinux/macvdmtool) and
