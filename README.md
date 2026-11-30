@@ -114,12 +114,15 @@ It doesn't have to tell them apart, because a replug of an empty port does nothi
 except run Type-C detection again. So `usbc-replug-watch` reacts to the one thing it
 can see: the port's `ConnectionActive` changing from Yes to No.
 
-If the port stays disconnected, it replugs 20 s, 1 min, 2 min, 4 min and 8 min after
-the drop, then waits until the port connects again. A device that reboots while
-plugged in always drops off first, so this covers the failure above.
+A device that reboots while plugged in drops off and comes back several times while it
+boots. The failure is that the controller misses the last re-attach. So the watcher
+waits until the port has stayed disconnected for 20 s since the last drop, replugs
+once, and checks whether the port came back. It doesn't retry that disconnect either
+way. As a guard against a device that keeps dropping off, it replugs at most 3 times
+in 10 minutes.
 
-If you unplug the cable on purpose, the watcher sends at most five replugs to an
-empty port. Reading `ConnectionActive` needs no privileges. The replug goes through
+If you unplug the cable on purpose, the watcher sends one replug to the empty port and
+then leaves it alone. Reading `ConnectionActive` needs no privileges. The replug goes through
 `sudo -n`, so it can never prompt. The log is at `~/Library/Logs/usbc-replug-watch.log`.
 
 ## Safety

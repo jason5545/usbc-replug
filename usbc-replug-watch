@@ -1,28 +1,42 @@
 #!/bin/sh
-# usbc-replug-watch <port>: run usbc-replug automatically when a device drops off a port
-# and doesn't come back.
+# usbc-replug-watch <port>: replug a port once when a device drops off it and doesn't
+# come back.
 #
 # The Mac can't tell "a device is plugged in but wasn't detected" from "nothing is
 # plugged in": in both cases the port's controller reports plug=0. A replug of an empty
 # port is harmless (the controller just runs Type-C detection again), so the watcher
 # doesn't try to tell them apart. It acts on the one thing it can see: the port's
-# ConnectionActive going from Yes to No. If it stays No, the watcher replugs after
-# 20 s, 1, 2, 4 and 8 min (5 attempts), then waits until the port connects again.
+# ConnectionActive going from Yes to No.
+#
+# A device that reboots while plugged in drops off and comes back several times while
+# it boots. The failure is that the controller misses the last re-attach (see
+# docs/how-it-works.md). So the watcher waits until the port has stayed disconnected
+# for USBC_DELAY seconds since the last drop, replugs once, and checks whether the port
+# came back. Whatever the result, it doesn't retry that disconnect: if nothing came
+# back, nothing is plugged in (or replugging doesn't help), and it waits for the port
+# to connect again. As a guard against a device that keeps dropping off, it replugs at
+# most USBC_MAX_REPLUGS times per USBC_WINDOW seconds.
 #
 # Reading ConnectionActive needs no privileges; the replug uses the sudoers rule from
 # install.sh (sudo -n, so it can never prompt). Log: ~/Library/Logs/usbc-replug-watch.log
 #
 # Environment (mostly for testing):
-#   USBC_REPLUG       replug command          (default: usbc-replug next to this script)
-#   USBC_STATE_CMD    prints Yes/No for $PORT  (default: ioreg)
-#   USBC_POLL         poll interval, seconds   (default: 3)
-#   USBC_DELAYS       seconds after the drop for each attempt (default: "20 60 120 240 480")
+#   USBC_REPLUG        replug command            (default: usbc-replug next to this script)
+#   USBC_STATE_CMD     prints Yes/No for $PORT    (default: ioreg)
+#   USBC_POLL          poll interval, s           (default: 3)
+#   USBC_DELAY         quiet time after the last drop before replugging, s (default: 20)
+#   USBC_SETTLE        time to wait for the port to come back after a replug, s (default: 8)
+#   USBC_MAX_REPLUGS   replugs allowed per window (default: 3)
+#   USBC_WINDOW        window, s                  (default: 600)
 set -u
 PORT=${1:?usage: usbc-replug-watch <port>, e.g. Port-USB-C@2}
 DIR=$(cd "$(dirname "$0")" && pwd)
 REPLUG=${USBC_REPLUG:-$DIR/usbc-replug}
 POLL=${USBC_POLL:-3}
-DELAYS=${USBC_DELAYS:-"20 60 120 240 480"}
+DELAY=${USBC_DELAY:-20}
+SETTLE=${USBC_SETTLE:-8}
+MAX_REPLUGS=${USBC_MAX_REPLUGS:-3}
+WINDOW=${USBC_WINDOW:-600}
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*"; }
 
@@ -35,50 +49,58 @@ state() {
   fi
 }
 
+# Times of recent replugs, space separated, for the rate limit.
+recent=
+prune_recent() {  # drops entries older than WINDOW, sets recent_n
+  kept= recent_n=0
+  for t in $recent; do
+    if [ $(($1 - t)) -lt "$WINDOW" ]; then kept="$kept $t"; recent_n=$((recent_n + 1)); fi
+  done
+  recent=$kept
+}
+
 prev=$(state)
 [ -n "$prev" ] || { log "port $PORT not found"; exit 1; }
-log "watching $PORT (ConnectionActive=$prev); replug at these seconds after a drop: $DELAYS"
+log "watching $PORT (ConnectionActive=$prev); one replug ${DELAY}s after the last drop, at most $MAX_REPLUGS per ${WINDOW}s"
 dropped_at=
-attempt=0
+done_for_this_drop=0
+# Started while disconnected: treat the start as the drop.
+[ "$prev" = Yes ] || dropped_at=$(date +%s)
 
 while :; do
   sleep "$POLL"
   cur=$(state)
   [ -n "$cur" ] || continue
   now=$(date +%s)
+
   if [ "$cur" = Yes ]; then
-    if [ "$prev" != Yes ]; then
-      if [ "$attempt" -gt 0 ]; then
-        log "$PORT connected again after $attempt replug(s)"
-      else
-        log "$PORT connected"
-      fi
-    fi
+    [ "$prev" = Yes ] || log "$PORT connected"
     dropped_at=
-    attempt=0
+    done_for_this_drop=0
   else
     if [ "$prev" = Yes ]; then
       log "$PORT disconnected"
       dropped_at=$now
-      attempt=0
-    elif [ -z "$dropped_at" ]; then
-      # Started while disconnected: treat the start as the drop.
-      dropped_at=$now
+      done_for_this_drop=0
     fi
-    set -- $DELAYS
-    n=$#
-    if [ "$attempt" -lt "$n" ]; then
-      shift "$attempt"
-      if [ "$now" -ge $((dropped_at + $1)) ]; then
-        attempt=$((attempt + 1))
-        last=
-        [ "$attempt" -eq "$n" ] && last=" (last one; then wait until it connects again)"
-        log "$PORT still disconnected $((now - dropped_at))s after the drop: replug $attempt/$n$last"
-        if "$REPLUG" "$PORT" >/dev/null 2>&1; then
-          log "replug command OK"
+    if [ "$done_for_this_drop" = 0 ] && [ -n "$dropped_at" ] &&
+       [ $((now - dropped_at)) -ge "$DELAY" ]; then
+      done_for_this_drop=1
+      prune_recent "$now"
+      if [ "$recent_n" -ge "$MAX_REPLUGS" ]; then
+        log "$PORT still disconnected, but already replugged $recent_n times in the last ${WINDOW}s; not replugging"
+      else
+        recent="$recent $now"
+        log "$PORT disconnected for $((now - dropped_at))s: replugging once"
+        "$REPLUG" "$PORT" >/dev/null 2>&1 || log "replug command failed"
+        sleep "$SETTLE"
+        if [ "$(state)" = Yes ]; then
+          log "$PORT is back"
         else
-          log "replug command failed"
+          log "$PORT didn't come back; nothing plugged in? not retrying until it connects again"
         fi
+        cur=$(state)
+        [ "$cur" = Yes ] && dropped_at= && done_for_this_drop=0
       fi
     fi
   fi
