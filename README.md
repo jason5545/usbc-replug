@@ -102,6 +102,26 @@ An optional second argument sets the duration in seconds (1 to 10).
 `hpmctl` also has `disc <port> [seconds]` and `cmd <port> <4CC> [hexdata]`.
 `cmd` only accepts `DISC HRST CRST Gaid GAID LOCK`.
 
+## Automatic: replug when a device drops off and doesn't come back
+
+```sh
+./install-watch.sh Port-USB-C@2      # LaunchAgent, no password; --remove to uninstall
+```
+
+The Mac can't tell "a device is plugged in but wasn't detected" from "nothing is
+plugged in". In both cases the controller reports plug=0, exactly like an empty port.
+It doesn't have to tell them apart, because a replug of an empty port does nothing
+except run Type-C detection again. So `usbc-replug-watch` reacts to the one thing it
+can see: the port's `ConnectionActive` changing from Yes to No.
+
+If the port stays disconnected, it replugs 20 s, 1 min, 2 min, 4 min and 8 min after
+the drop, then waits until the port connects again. A device that reboots while
+plugged in always drops off first, so this covers the failure above.
+
+If you unplug the cable on purpose, the watcher sends at most five replugs to an
+empty port. Reading `ConnectionActive` needs no privileges. The replug goes through
+`sudo -n`, so it can never prompt. The log is at `~/Library/Logs/usbc-replug-watch.log`.
+
 ## Safety
 
 - Only ports whose type is `USB-C` are accepted, so MagSafe is refused.

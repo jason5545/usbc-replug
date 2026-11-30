@@ -1,0 +1,86 @@
+#!/bin/sh
+# usbc-replug-watch <port>: run usbc-replug automatically when a device drops off a port
+# and doesn't come back.
+#
+# The Mac can't tell "a device is plugged in but wasn't detected" from "nothing is
+# plugged in": in both cases the port's controller reports plug=0. A replug of an empty
+# port is harmless (the controller just runs Type-C detection again), so the watcher
+# doesn't try to tell them apart. It acts on the one thing it can see: the port's
+# ConnectionActive going from Yes to No. If it stays No, the watcher replugs after
+# 20 s, 1, 2, 4 and 8 min (5 attempts), then waits until the port connects again.
+#
+# Reading ConnectionActive needs no privileges; the replug uses the sudoers rule from
+# install.sh (sudo -n, so it can never prompt). Log: ~/Library/Logs/usbc-replug-watch.log
+#
+# Environment (mostly for testing):
+#   USBC_REPLUG       replug command          (default: usbc-replug next to this script)
+#   USBC_STATE_CMD    prints Yes/No for $PORT  (default: ioreg)
+#   USBC_POLL         poll interval, seconds   (default: 3)
+#   USBC_DELAYS       seconds after the drop for each attempt (default: "20 60 120 240 480")
+set -u
+PORT=${1:?usage: usbc-replug-watch <port>, e.g. Port-USB-C@2}
+DIR=$(cd "$(dirname "$0")" && pwd)
+REPLUG=${USBC_REPLUG:-$DIR/usbc-replug}
+POLL=${USBC_POLL:-3}
+DELAYS=${USBC_DELAYS:-"20 60 120 240 480"}
+
+log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*"; }
+
+state() {
+  if [ -n "${USBC_STATE_CMD:-}" ]; then
+    sh -c "$USBC_STATE_CMD"
+  else
+    ioreg -r -n "$PORT" -d 1 -w0 2>/dev/null |
+      awk -F' = ' '/"ConnectionActive"/ { print $2; exit }'
+  fi
+}
+
+prev=$(state)
+[ -n "$prev" ] || { log "port $PORT not found"; exit 1; }
+log "watching $PORT (ConnectionActive=$prev); replug at these seconds after a drop: $DELAYS"
+dropped_at=
+attempt=0
+
+while :; do
+  sleep "$POLL"
+  cur=$(state)
+  [ -n "$cur" ] || continue
+  now=$(date +%s)
+  if [ "$cur" = Yes ]; then
+    if [ "$prev" != Yes ]; then
+      if [ "$attempt" -gt 0 ]; then
+        log "$PORT connected again after $attempt replug(s)"
+      else
+        log "$PORT connected"
+      fi
+    fi
+    dropped_at=
+    attempt=0
+  else
+    if [ "$prev" = Yes ]; then
+      log "$PORT disconnected"
+      dropped_at=$now
+      attempt=0
+    elif [ -z "$dropped_at" ]; then
+      # Started while disconnected: treat the start as the drop.
+      dropped_at=$now
+    fi
+    set -- $DELAYS
+    n=$#
+    if [ "$attempt" -lt "$n" ]; then
+      shift "$attempt"
+      if [ "$now" -ge $((dropped_at + $1)) ]; then
+        attempt=$((attempt + 1))
+        last=
+        [ "$attempt" -eq "$n" ] && last=" (last one; then wait until it connects again)"
+        log "$PORT still disconnected $((now - dropped_at))s after the drop: replug $attempt/$n$last"
+        if "$REPLUG" "$PORT" >/dev/null 2>&1; then
+          log "replug command OK"
+        else
+          log "replug command failed"
+        fi
+      fi
+    fi
+  fi
+  prev=$cur
+done
