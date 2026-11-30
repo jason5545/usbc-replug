@@ -178,18 +178,38 @@ Two other devices for comparison:
 - The same phone, rebooted on a Samsung USB-C hub, was detected again, but USB-PD was
   not renegotiated and charging stayed slow. So the phone's boot-time switch to DRP
   can upset other hosts too, just at a higher layer.
-- A Xiaomi phone also misbehaves after rebooting while plugged in, but the Type-C
-  attach does happen. Its notifications show reverse charging and a USB mode at the
-  same time, yet adb doesn't work: the USB notification follows the port's state, not
-  a working data link. The roles were resolved the other way: the phone is the power
-  source and is charging the Mac. As a source the phone is most likely the data host
-  too, and a Mac's USB-C port can't act as a USB device, so there is no data
-  connection (inferred; only the power role was recorded). Two dual-role ports may legally resolve
-  either way. Phones usually avoid this with Try.SNK, and presumably this one didn't
-  at that moment (not verified). Its firmware (the `mca_*` charger modules in
-  `vendor_dlkm`) can set the Type-C mode, but nothing calls that at boot. CC changes
-  come from user space through `/sys/class/xm_power/typec/cc_toggle`. So this is a
-  different failure from the OnePlus one, and not the Mac missing an attach.
+- A Xiaomi phone (codename `myron`; the ROM checked is the HyperOS 3.0.1 global
+  build) also misbehaves after
+  rebooting while plugged in, but the Type-C attach does happen. The roles are
+  resolved the other way: the phone becomes the power source and charges the Mac.
+  Its notifications then show 「反向充電中」 ("reverse charging") and a USB
+  notification at the same time, and adb doesn't work. The ROM and Xiaomi's kernel
+  source explain both notifications:
+  - 「反向充電中」 is Security Center's wired "high-power reverse charging"
+    notification (`pc_18W_high_power_reverse_charging_title`, channel
+    `powerui_18W_REVERSE_CHARGE`). The kernel's `mca_strategy_buckchg` raises
+    `POWER_SUPPLY_REVERSE_QUICK_CHARGE` only while
+    `protocol_class_pd_get_otg_plugin_status` reports OTG, that is, while the phone
+    is the USB host supplying VBUS, and the battery is above 69 % (29 % for an
+    authenticated partner) and the board is at or below 40 °C. `miui-services`
+    passes it on as `EXTRA_WIRED_REVERSE_QUICK_CHARGE`. The feature is enabled on
+    this model by `support_reverse_quick_charge` in the device tree. Xiaomi's own
+    summary string for it says 「USB僅限於充電」 ("the USB connection is only used for
+    charging").
+  - The USB notification is AOSP's 「正在透過 USB 為連接的裝置充電」
+    (`usb_supplying_notification_title`). `UsbDeviceManager` shows it whenever the
+    port's power role is source, with or without a data connection.
+
+  So the phone sits in OTG host mode, and a Mac's USB-C port can't act as a USB
+  device, so there is no data link and no adb. Two dual-role ports may legally
+  resolve either way; phones usually avoid this with Try.SNK. That decision is made
+  in the ADSP firmware and can't be read from the ROM (not verified). Nothing in
+  the boot path changes the Type-C mode: `/sys/class/xm_power/typec/cc_toggle` is
+  the Settings 「OTG開關」 (OTG switch), which turns itself off after 10 minutes
+  unused. This is a different failure from the OnePlus one, and not the Mac
+  missing an attach. `usbc-replug` isn't the fix for it: the port is attached, so
+  `usbc-replug-watch` has no drop to react to, and if the Mac counts the phone as its
+  power source, `hpmctl` refuses that port (neither tried on the Xiaomi phone).
 
 ## Extracting the kernelcache
 
