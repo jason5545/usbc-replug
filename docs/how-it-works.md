@@ -179,9 +179,10 @@ Two other devices for comparison:
   not renegotiated and charging stayed slow. So the phone's boot-time switch to DRP
   can upset other hosts too, just at a higher layer.
 - A Xiaomi phone (codename `myron`; the ROM checked is the HyperOS 3.0.1 global
-  build) also misbehaves after
-  rebooting while plugged in, but the Type-C attach does happen. The roles are
-  resolved the other way: the phone becomes the power source and charges the Mac.
+  build) gets stuck at the opposite moment: only when the Mac reboots or installs a
+  macOS update with the phone attached, never when the phone reboots. The Type-C
+  attach does happen, but the roles are resolved the other way: the phone becomes
+  the power source and charges the Mac.
   Its notifications then show 「反向充電中」 ("reverse charging") and a USB
   notification at the same time, and adb doesn't work. The ROM and Xiaomi's kernel
   source explain both notifications:
@@ -210,6 +211,22 @@ Two other devices for comparison:
   missing an attach. `usbc-replug` isn't the fix for it: the port is attached, so
   `usbc-replug-watch` has no drop to react to, and if the Mac counts the phone as its
   power source, `hpmctl` refuses that port (neither tried on the Xiaomi phone).
+
+  Why each phone fails at a different moment, from the two vendors' charger code:
+  - OnePlus's driver (`oplus_mms_wired.c`; the OnePlus 13's `oplus_chg_v2.ko` has
+    the same log strings) prefers to be the sink. With a cable detected it sets the
+    port to Try.SNK; with no cable and the OTG switch off, to sink-only. The one
+    exception is the DRP write at boot described above, so OnePlus breaks when it
+    reboots. When the Mac reboots instead, a Try.SNK port facing a dual-role
+    partner waits for that partner to become the source. That fits OnePlus not
+    getting stuck then. Whether the Mac's port is dual-role while the Mac boots
+    hasn't been checked; against a sink-only port even Try.SNK ends up as source.
+  - Xiaomi's kernel never sets the Type-C mode (nothing calls
+    `protocol_class_pd_set_typec_mode`), so the port keeps the Qualcomm firmware's
+    default, which can't be read from the ROM. When the phone reboots, the Mac's
+    port is already a steady source and the booting phone attaches as a sink. When
+    the Mac reboots, the Mac's port restarts role resolution while the phone stays
+    up, and a dual-role port without a sink preference can end up as the source.
 
 ## Extracting the kernelcache
 
