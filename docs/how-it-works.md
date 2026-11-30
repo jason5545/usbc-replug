@@ -178,10 +178,13 @@ Two other devices for comparison:
 - The same phone, rebooted on a Samsung USB-C hub, was detected again, but USB-PD was
   not renegotiated and charging stayed slow. So the phone's boot-time switch to DRP
   can upset other hosts too, just at a higher layer.
-- A Xiaomi phone also misbehaves after rebooting while plugged in, but it does get
-  connected. Its notifications show reverse charging and a USB mode at the same time.
-  So the link is up, but the roles were resolved the other way: the phone is the
-  power source and is charging the Mac. Two dual-role ports may legally resolve
+- A Xiaomi phone also misbehaves after rebooting while plugged in, but the Type-C
+  attach does happen. Its notifications show reverse charging and a USB mode at the
+  same time, yet adb doesn't work: the USB notification follows the port's state, not
+  a working data link. The roles were resolved the other way: the phone is the power
+  source and is charging the Mac. As a source the phone is most likely the data host
+  too, and a Mac's USB-C port can't act as a USB device, so there is no data
+  connection (inferred; only the power role was recorded). Two dual-role ports may legally resolve
   either way. Phones usually avoid this with Try.SNK, and presumably this one didn't
   at that moment (not verified). Its firmware (the `mca_*` charger modules in
   `vendor_dlkm`) can set the Type-C mode, but nothing calls that at boot. CC changes
